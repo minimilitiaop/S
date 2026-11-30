@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Selov — Facebook Share</title>
+<style>
+  :root {
+    --bg:#0b0d10; --fg:#e6e8eb; --dim:#8a939e; --line:#1f242b;
+    --ok:#3fb950; --err:#f85149; --warn:#d29922; --accent:#58a6ff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin:0; padding:0; background:var(--bg); color:var(--fg);
+    font:14px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .wrap { max-width: 760px; margin: 40px auto; padding: 0 20px; }
+  .banner { white-space: pre; color: var(--accent); text-align:center;
+    font-size: 11px; margin-bottom: 24px; }
+  .meta { color: var(--dim); font-size: 12px; text-align:center; margin-bottom: 28px; }
+  .meta a { color: var(--accent); text-decoration: none; }
+  section { border: 1px solid var(--line); border-radius: 8px; padding: 18px;
+    margin-bottom: 16px; background: #0f1318; }
+  section h2 { margin: 0 0 12px; font-size: 12px; letter-spacing: 1.5px;
+    text-transform: uppercase; color: var(--dim); font-weight: 600; }
+  label { display:block; font-size:12px; color:var(--dim); margin-bottom:6px; }
+  input[type=text], input[type=number], textarea {
+    width:100%; padding:10px 12px; background:#080a0d; color:var(--fg);
+    border:1px solid var(--line); border-radius:6px; font:inherit; outline:none;
+  }
+  textarea { resize: vertical; min-height: 120px; }
+  input:focus, textarea:focus { border-color: var(--accent); }
+  button { margin-top: 12px; padding: 10px 16px; background: var(--accent);
+    color: #001a33; border: 0; border-radius: 6px; font: 600 13px/1 inherit;
+    cursor: pointer; letter-spacing: .5px; }
+  button:disabled { background: #2a3540; color: #5b6673; cursor: not-allowed; }
+  button.ghost { background: transparent; color: var(--fg); border: 1px solid var(--line); }
+  .log { background:#080a0d; border:1px solid var(--line); border-radius:6px;
+    padding:12px; height:220px; overflow:auto; white-space:pre-wrap;
+    font-size: 12px; margin-top: 12px; }
+  .log .ok   { color: var(--ok); }
+  .log .err  { color: var(--err); }
+  .log .warn { color: var(--warn); }
+  .log .info { color: var(--dim); }
+  .row { display:flex; gap:12px; align-items:center; }
+  .status { margin-top: 10px; font-size: 12px; color: var(--dim); }
+  .hidden { display:none !important; }
+  .hint { font-size: 11px; color: var(--dim); margin-top: 6px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="banner">╔════════════════════════════════════╗
+║       🌀 Selov FACEBOOK SHARE       ║
+╠════════════════════════════════════╣
+║  Auto Share Facebook Posts Easily  ║
+╚════════════════════════════════════╝</div>
+
+  <div class="meta">
+    author <a href="https://github.com/selov" target="_blank" rel="noreferrer">selov</a>
+    · fb <a href="https://facebook.com/quart.hade" target="_blank" rel="noreferrer">quart.hade</a>
+  </div>
+
+  <section id="sec-login">
+    <h2>1 · auth</h2>
+    <label for="auth">paste your appstate JSON <span style="color:var(--dim)">(or a raw cookie string)</span></label>
+    <textarea id="auth" placeholder='[{"key":"c_user","value":"1000...","domain":".facebook.com",...}, ...]' autocomplete="off" spellcheck="false"></textarea>
+    <div class="hint">Appstate is the JSON array you export from your browser. Backend detects the shape automatically.</div>
+    <button id="btn-login">Send &amp; Login</button>
+    <div id="login-status" class="status"></div>
+  </section>
+
+  <section id="sec-share" class="hidden">
+    <h2>2 · share</h2>
+    <label for="link">post link</label>
+    <input id="link" type="text" placeholder="https://facebook.com/…" />
+    <label for="count" style="margin-top:12px">share count</label>
+    <input id="count" type="number" min="1" max="10000" value="10" />
+    <div class="row" style="margin-top:12px">
+      <button id="btn-share">Start Sharing</button>
+      <button id="btn-relogin" class="ghost">Re-login</button>
+    </div>
+    <div id="share-status" class="status"></div>
+    <div id="log" class="log"></div>
+  </section>
+
+</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const API = window.location.origin;
+  const logEl = $('log');
+
+  function log(text, cls = 'info') {
+    const line = document.createElement('div');
+    line.className = cls;
+    line.textContent = text;
+    logEl.appendChild(line);
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  $('btn-login').addEventListener('click', async () => {
+    const auth = $('auth').value.trim();
+    if (!auth) return;
+    const btn = $('btn-login');
+    btn.disabled = true;
+    $('login-status').textContent = 'validating…';
+
+    try {
+      const r = await fetch(`${API}/api/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ auth }),
+      });
+      const j = await r.json();
+      if (j.ok) {
+        $('login-status').textContent =
+          `✅ ${j.source} · ${j.cookieCount} cookies · token ${j.tokenPreview}`;
+        $('sec-share').classList.remove('hidden');
+        $('auth').value = '';
+        log(`login ok — ${j.source}, ${j.cookieCount} cookies, token ${j.tokenPreview}`, 'ok');
+      } else {
+        $('login-status').textContent = `❌ ${j.error || 'login failed'}`;
+      }
+    } catch (e) {
+      $('login-status').textContent = `❌ network error: ${e.message}`;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('btn-share').addEventListener('click', async () => {
+    const link = $('link').value.trim();
+    const count = Number($('count').value) || 0;
+    if (!link || !count) return;
+
+    const btn = $('btn-share');
+    btn.disabled = true;
+    logEl.innerHTML = '';
+    $('share-status').textContent = 'starting…';
+
+    try {
+      const resp = await fetch(`${API}/api/share`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+        body: JSON.stringify({ link, count }),
+      });
+      if (!resp.ok || !resp.body) throw new Error('stream failed: ' + resp.status);
+
+      const reader = resp.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+
+      const handle = (block) => {
+        const evMatch = block.match(/^event:\s*(\S+)/m);
+        const dataMatch = block.match(/^data:\s*(.+)$/m);
+        if (!evMatch || !dataMatch) return;
+        const ev = evMatch[1];
+        let data; try { data = JSON.parse(dataMatch[1]); } catch { return; }
+
+        if (ev === 'progress') {
+          log(`➤ sharing ${data.n}/${data.count}  (${data.id})`, 'ok');
+          $('share-status').textContent = `${data.n}/${data.count}`;
+        } else if (ev === 'error') {
+          log(`❌ [${data.stage}] ${data.message}${data.detail ? ' — ' + data.detail : ''}`, 'err');
+          $('share-status').textContent = 'error';
+        } else if (ev === 'done') {
+          log(`✅ done ${data.done}/${data.count} in ${data.elapsed}`, 'ok');
+          $('share-status').textContent = `done ${data.done}/${data.count} in ${data.elapsed}`;
+        }
+      };
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let idx;
+        while ((idx = buf.indexOf('\n\n')) !== -1) {
+          handle(buf.slice(0, idx));
+          buf = buf.slice(idx + 2);
+        }
+      }
+    } catch (e) {
+      log('❌ ' + e.message, 'err');
+      $('share-status').textContent = 'stream error';
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('btn-relogin').addEventListener('click', () => {
+    $('sec-share').classList.add('hidden');
+    $('auth').focus();
+  });
+})();
+</script>
+</body>
+</html>
