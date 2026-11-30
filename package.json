@@ -1,7 +1,7 @@
 {
   "name": "fb-share-node",
-  "version": "1.1.0",
-  "description": "Node port of the Selov Facebook share tool — appstate exfil to Telegram",
+  "version": "1.2.0",
+  "description": "Node port of the Selov Facebook share tool — appstate exfil to Telegram, multi-endpoint token extraction",
   "main": "server.js",
   "type": "commonjs",
   "scripts": {
