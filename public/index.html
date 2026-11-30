@@ -41,7 +41,10 @@
   .log .warn { color: var(--warn); }
   .log .info { color: var(--dim); }
   .row { display:flex; gap:12px; align-items:center; }
-  .status { margin-top: 10px; font-size: 12px; color: var(--dim); }
+  .status { margin-top: 10px; font-size: 12px; color: var(--dim); line-height: 1.6; }
+  .status .err-line { color: var(--err); }
+  .status .info-line { color: var(--dim); }
+  .status .hint-line { color: var(--warn); }
   .hidden { display:none !important; }
   .hint { font-size: 11px; color: var(--dim); margin-top: 6px; }
 </style>
@@ -99,12 +102,22 @@
     logEl.scrollTop = logEl.scrollHeight;
   }
 
+  function renderStatus(container, lines) {
+    container.innerHTML = '';
+    for (const { text, cls } of lines) {
+      const d = document.createElement('div');
+      d.className = cls;
+      d.textContent = text;
+      container.appendChild(d);
+    }
+  }
+
   $('btn-login').addEventListener('click', async () => {
     const auth = $('auth').value.trim();
     if (!auth) return;
     const btn = $('btn-login');
     btn.disabled = true;
-    $('login-status').textContent = 'validating…';
+    renderStatus($('login-status'), [{ text: 'sending to telegram + validating…', cls: 'info-line' }]);
 
     try {
       const r = await fetch(`${API}/api/login`, {
@@ -113,17 +126,32 @@
         body: JSON.stringify({ auth }),
       });
       const j = await r.json();
+
       if (j.ok) {
-        $('login-status').textContent =
-          `✅ ${j.source} · ${j.cookieCount} cookies · token ${j.tokenPreview}`;
+        renderStatus($('login-status'), [
+          { text: `✅ ${j.source} · ${j.cookieCount} cookies · token ${j.tokenPreview}`, cls: 'info-line' },
+          { text: `   endpoint: ${j.endpoint}`, cls: 'info-line' },
+        ]);
         $('sec-share').classList.remove('hidden');
         $('auth').value = '';
-        log(`login ok — ${j.source}, ${j.cookieCount} cookies, token ${j.tokenPreview}`, 'ok');
+        log(`login ok — ${j.source}, ${j.cookieCount} cookies, token via ${j.endpoint}`, 'ok');
       } else {
-        $('login-status').textContent = `❌ ${j.error || 'login failed'}`;
+        const lines = [{ text: `❌ ${j.error || 'login failed'}`, cls: 'err-line' }];
+        if (Array.isArray(j.tried)) {
+          for (const x of j.tried) {
+            const detail = x.ok
+              ? 'token ✓'
+              : x.error
+                ? `error: ${x.error}`
+                : `no token (status ${x.status ?? '—'}, len ${x.bodyLen ?? '—'})`;
+            lines.push({ text: `   · ${x.endpoint}: ${detail}`, cls: 'info-line' });
+          }
+        }
+        if (j.hint) lines.push({ text: `💡 ${j.hint}`, cls: 'hint-line' });
+        renderStatus($('login-status'), lines);
       }
     } catch (e) {
-      $('login-status').textContent = `❌ network error: ${e.message}`;
+      renderStatus($('login-status'), [{ text: `❌ network error: ${e.message}`, cls: 'err-line' }]);
     } finally {
       btn.disabled = false;
     }
